@@ -23,7 +23,7 @@ from rdflib import BNode, Literal, Namespace, OWL, RDF, RDFS, URIRef, XSD
 # ============================================================
 
 st.set_page_config(
-    page_title="Ontology Explorer V9.2 — Cloud",
+    page_title="Ontology Explorer V9.3 — Cloud",
     page_icon="🧩",
     layout="wide",
 )
@@ -206,6 +206,23 @@ RUNTIME_ARGS = parse_runtime_args()
 
 
 LABEL_OVERRIDES: dict[str, str] = {}
+VIS = Namespace("urn:ontology-explorer:visual:")
+VIS_SHAPES = {"dot", "box", "ellipse", "diamond", "hexagon", "star", "triangle", "square"}
+
+def saved_style(graph, uri):
+    result = {}
+    for key in ("shape", "color", "size"):
+        value = graph.value(URIRef(uri), VIS[key])
+        if value is None: continue
+        value = str(value)
+        if key == "shape" and value in VIS_SHAPES: result[key] = value
+        if key == "color" and re.fullmatch(r"#[0-9a-fA-F]{6}", value): result[key] = value
+        if key == "size":
+            try:
+                if 10 <= int(value) <= 60: result[key] = int(value)
+            except ValueError: pass
+    return result
+
 
 
 # ============================================================
@@ -1051,6 +1068,7 @@ def build_ontology_graph(
             node_type="class",
             category=category,
             uri=str(class_uri),
+            visual_style=saved_style(rdf_graph, class_uri),
             title=build_class_tooltip(
                 graph=rdf_graph,
                 class_uri=class_uri,
@@ -1304,7 +1322,7 @@ def describe_individual(
     object_pairs = []
 
     for predicate, obj in rdf_graph.predicate_objects(individual):
-        if predicate == RDF.type:
+        if predicate == RDF.type or str(predicate).startswith(str(VIS)):
             continue
 
         if isinstance(obj, Literal):
@@ -1377,6 +1395,7 @@ def add_named_individuals_to_graph(
             label=english_label(individual),
             node_type="individual",
             category=category,
+            visual_style=saved_style(rdf_graph, individual),
             title=describe_individual(
                 rdf_graph,
                 individual,
@@ -1392,6 +1411,8 @@ def add_named_individuals_to_graph(
         ]
 
         for class_uri in types:
+            if str(class_uri) in {str(v) for v in rdf_graph.objects(individual, VIS.hideTypeLink)}:
+                continue
             if rdf_node_id(class_uri) not in schema_graph:
                 continue
 
@@ -1407,7 +1428,7 @@ def add_named_individuals_to_graph(
             )
 
         for predicate, obj in rdf_graph.predicate_objects(individual):
-            if predicate == RDF.type:
+            if predicate == RDF.type or str(predicate).startswith(str(VIS)):
                 continue
 
             if isinstance(obj, URIRef):
@@ -1549,6 +1570,8 @@ def build_pyvis(
             size = 27
 
         color = COLORS.get(category, COLORS["concept"])
+        style = data.get("visual_style", {})
+        shape, color, size = style.get("shape", shape), style.get("color", color), style.get("size", size)
 
         net.add_node(
             node_id_value,
@@ -2978,7 +3001,7 @@ def render_direct_graph_editor(
 ) -> None:
     """Render a mouse-driven graph editor without modifying the source TTL."""
 
-    st.title("Ontology Interactive Graph Editor — V9.2")
+    st.title("Ontology Interactive Graph Editor — V9.3")
     st.caption(
         "Add typed instances directly on the ontology graph, connect them with existing "
         "or prototype relations, and export both a modifications-only TTL and a complete "
@@ -3118,6 +3141,7 @@ def render_direct_graph_editor(
         label_records = []
         comment_records = []
         attribute_records = []
+        visual_records = []
         for predicate, obj in merged_graph.predicate_objects(uri):
             if not isinstance(obj, Literal):
                 continue
@@ -3130,7 +3154,9 @@ def render_direct_graph_editor(
                 "lang": obj.language or "",
                 "tripleId": triple_id_by_value.get(triple, ""),
             }
-            if predicate == RDFS.label:
+            if str(predicate).startswith(str(VIS)):
+                visual_records.append(record)
+            elif predicate == RDFS.label:
                 label_records.append(record)
             elif predicate == RDFS.comment:
                 comment_records.append(record)
@@ -3140,6 +3166,7 @@ def render_direct_graph_editor(
             "labels": label_records,
             "comments": comment_records,
             "attributes": attribute_records,
+            "visual": visual_records,
         }
 
     literal_property_payload = []
@@ -3156,6 +3183,7 @@ def render_direct_graph_editor(
         node_type = data.get("node_type", "class")
         category = data.get("category", "concept")
         style = _editor_node_style(category, node_type)
+        style.update(data.get("visual_style", {}))
         nodes_payload.append(
             {
                 "id": node_id_value,
@@ -3233,6 +3261,7 @@ def render_direct_graph_editor(
     for class_uri in classes:
         category = class_category(merged_graph, class_uri)
         style = _editor_node_style(category, "class")
+        style.update(saved_style(merged_graph, class_uri))
         fields = []
         for prop in inherited_datatype_properties(merged_graph, class_uri):
             ranges = get_property_ranges(merged_graph, prop)
@@ -3294,6 +3323,7 @@ def render_direct_graph_editor(
         "baseTtl": base_text,
         "existingExtensionTtl": existing_extension_text,
         "sourceName": ttl_path.name,
+        "sourceDigest": hashlib.sha256(base_text.encode("utf-8")).hexdigest(),
         "extensionName": extension_path.name,
         "effectiveTriples": triple_records,
         "nodeDeletionMap": node_deletion_map,
@@ -3394,6 +3424,12 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
 
   <div class="v71-section">
     <div class="v71-title" style="font-size:14px">Add typed node</div>
+    <details><summary>Create custom node type</summary>
+    <label>Type name</label><input id="v93-type-name" placeholder="Community Kitchen" />
+    <label>Parent type (optional)</label><select id="v93-parent"></select>
+    <label>Comment / definition</label><textarea id="v93-type-comment" rows="3"></textarea>
+    <button id="v93-create-type" style="width:100%;margin-top:8px">Create node type</button>
+    </details>
     <label>Node type</label>
     <select id="v71-node-type"></select>
     <div id="v71-type-preview" class="v71-box" style="margin-top:8px"></div>
@@ -3405,7 +3441,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     <label>Initial graph connection</label>
     <select id="v71-initial-link"></select>
     <div class="v71-muted">
-      The node is always typed with rdf:type. This option controls the visible/semantic
+      The node is initially typed with rdf:type. Deleting its type link removes that classification. This option controls the visible/semantic
       connection created from the selected class to the new node.
     </div>
     <label>Custom initial relation (optional)</label>
@@ -3443,7 +3479,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
 
   <div class="v71-section" id="v9-edit-section">
     <div class="v71-title" style="font-size:14px">Edit selected element</div>
-    <div class="v71-muted">Click any node or connection in Select mode. Semantic edits are included in the merged TTL; color, shape, size and line style are visual session settings.</div>
+    <div class="v71-muted">Click any node or connection in Select mode. Semantic edits are included in the merged TTL; node color, shape and size are saved as visual annotations; edge styles remain session settings.</div>
     <div id="v9-edit-empty" class="v71-box" style="margin-top:8px">Select a node or connection to edit it.</div>
     <div id="v9-node-editor" style="display:none">
       <label>Name / label</label><input id="v9-node-label" />
@@ -3503,6 +3539,9 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     return;
   }
 
+  // Use stable RDF-backed edge identifiers and editor metadata.
+  edges.clear(); nodes.clear();
+  nodes.add(PAYLOAD.nodes); edges.add(PAYLOAD.edges);
   let v92RelaxTimer = null;
   function v92FreezeEditorGraph() {
     if (v92RelaxTimer) { window.clearTimeout(v92RelaxTimer); v92RelaxTimer = null; }
@@ -3528,7 +3567,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
   // engine never declares perfect stabilization.
   window.setTimeout(v92FreezeEditorGraph, 5000);
 
-  const storageKey = "ontology-v9-editor::" + PAYLOAD.sourceName;
+  const storageKey = "ontology-v93-editor::" + PAYLOAD.sourceName + "::" + PAYLOAD.sourceDigest;
   let state = {nodes: [], edges: [], deletedNodes: [], deletedEdges: [], nodeEdits: [], edgeEdits: []};
   let mode = "select";
   let addArmed = false;
@@ -3550,6 +3589,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
   function nodeMeta(id) { return nodes.get(id) || baseMeta.get(id) || null; }
   function nodeClass(id) {
     const n = nodes.get(id);
+    if (n && n.isNew && n.nodeType === "individual") return n.classUri || null;
     if (n && n.classUri) return n.classUri;
     if (PAYLOAD.individualClasses[id]) return PAYLOAD.individualClasses[id];
     if (classMap.has(id)) return id;
@@ -3682,6 +3722,31 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     typeSelect.appendChild(o);
   });
 
+  const parentSelect=document.getElementById("v93-parent");
+  function refreshTypes(){
+    const previous=typeSelect.value; typeSelect.replaceChildren(); parentSelect.replaceChildren();
+    parentSelect.add(new Option("No parent", ""));
+    for(const c of classMap.values()){
+      if(!nodes.get(c.uri))continue;
+      typeSelect.add(new Option(c.label,c.uri)); parentSelect.add(new Option(c.label,c.uri));
+    }
+    if(nodes.get(previous)&&classMap.has(previous))typeSelect.value=previous;
+  }
+  function registerType(n){
+    const parent=cls(n.parent);
+    const c={uri:n.id,label:n.label,category:parent?.category||"concept",shape:n.shape||"dot",color:n.color||"#7C8DB5",size:n.size||27,fields:parent?.fields||[]};
+    classMap.set(n.id,c); PAYLOAD.ancestors[n.id]=[n.id,...ancestry(n.parent)];
+    if(!nodes.get(n.id))nodes.add({id:n.id,label:n.label,title:n.comment||n.label,shape:c.shape,color:c.color,size:c.size,nodeType:"class",isNew:true});
+    if(n.parent && !edges.get(n.instanceEdgeId))edges.add({id:n.instanceEdgeId,from:n.parent,to:n.id,label:"is a",arrows:"to",isNew:true,relationType:"subclass"});
+  }
+  document.getElementById("v93-create-type").onclick=()=>{
+    const label=document.getElementById("v93-type-name").value.trim(); if(!label)return alert("Enter a type name.");
+    const id=PAYLOAD.userNamespace+"class/"+slug(label); if(classMap.has(id)||nodes.get(id))return alert("This type identifier already exists.");
+    const parent=parentSelect.value, c=cls(parent);
+    const n={id,label,kind:"class",parent,comment:document.getElementById("v93-type-comment").value.trim(),shape:c?.shape||"dot",color:c?.color||"#7C8DB5",size:c?.size||27,fields:[],instanceEdgeId:"type-parent-"+Date.now()};
+    state.nodes.push(n);registerType(n);refreshTypes();typeSelect.value=id;renderFields();save();v92RelaxEditorGraph(1200);status("Created node type: "+label);
+  };
+  refreshTypes();
   function renderFields() {
     const c=cls(typeSelect.value);
     const fields=document.getElementById("v71-fields");
@@ -3742,7 +3807,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     });
 
     const nodeRecord={
-      id:uri,label:name,classUri:c.uri,fields,x,y,
+      id:uri,label:name,classUri:c.uri,fields,x,y,shape:c.shape,color:c.color,size:Math.max(20,c.size-2),
       initialLinkType:initialChoice,
       initialCustomRelation:initialCustom,
       instanceEdgeId:null
@@ -3824,9 +3889,10 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
       const rec=state.nodes.find(x=>x.id===selectedNodeId); if(rec){rec.label=label;rec.shape=shape;rec.color=color;rec.size=size;rec.comment=comment;rec.fields=attributes.map(a=>({uri:a.predicate,datatype:a.datatype,label:a.predicate,value:a.value}));}
     } else {
       const info=originalNodeInfo(selectedNodeId);
-      const deletedTripleIds=[...(info.labels||[]),...(info.comments||[]),...(info.attributes||[])].map(x=>x.tripleId).filter(Boolean);
+      const deletedTripleIds=[...(info.labels||[]),...(info.comments||[]),...(info.attributes||[]),...(info.visual||[]).filter(v=>v.predicate!==VIS+"hideTypeLink")].map(x=>x.tripleId).filter(Boolean);
       upsert(state.nodeEdits,{id:selectedNodeId,label,comment,attributes,shape,color,size,deletedTripleIds});
     }
+    if(classMap.has(selectedNodeId)){const c=cls(selectedNodeId);Object.assign(c,{label,shape,color,size});refreshTypes();renderFields();}
     save(); selectionInfo(selectedNodeId); status(`Updated ${label}.`);
   };
 
@@ -3872,7 +3938,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     const sel=document.getElementById("v71-relation");
     const uri=custom?PAYLOAD.userNamespace+"relation/"+slug(custom):sel.value;
     const label=custom||(PAYLOAD.relations.find(r=>r.uri===uri)?.label||"relation");
-    if(!uri){alert("Choose an ontology relation or enter a prototype relation.");return;}
+    if(!custom && !PAYLOAD.relations.some(r=>r.uri===uri)){alert("Choose an ontology relation or enter a prototype relation.");return;}
     const id="new-edge-"+Date.now();
     edges.add({id,from:sourceId,to:targetId,label,arrows:"to",color:"#DB2777",width:2.2,isNew:true,semantic:true});
     let edgeKind="assertion";
@@ -3890,8 +3956,13 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
         const id=p.nodes[0], n=nodes.get(id);
 
         if(n?.isNew){
+          if(classMap.has(id)&&state.nodes.some(x=>x.id!==id&&(x.classUri===id||x.parent===id))){status("Remove dependent instances or child types first.");return;}
           edges.get({filter:e=>e.from===id||e.to===id}).forEach(e=>edges.remove(e.id));
           nodes.remove(id);
+          if(classMap.has(id)){
+            if(state.nodes.some(x=>x.id!==id&&(x.classUri===id||x.parent===id))){status("Remove dependent instances or child types first.");return;}
+            classMap.delete(id);delete PAYLOAD.ancestors[id];refreshTypes();renderFields();
+          }
           state.nodes=state.nodes.filter(x=>x.id!==id);
           state.edges=state.edges.filter(e=>e.source!==id&&e.target!==id);
           save();
@@ -3923,6 +3994,9 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
 
         edges.get({filter:e=>e.from===id||e.to===id}).forEach(e=>edges.remove(e.id));
         nodes.remove(id);
+        state.nodeEdits=state.nodeEdits.filter(x=>x.id!==id);
+        state.edges=state.edges.filter(x=>x.source!==id&&x.target!==id);
+        refreshTypes();renderFields();
         save();
         selectionInfo(null);
         status(`Removed ${originalLabel} from the working graph. The source TTL remains unchanged.`);
@@ -3934,8 +4008,18 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
         if(!e)return;
 
         if(e.isNew){
+          const rec=state.nodes.find(n=>n.instanceEdgeId===id);
+          if(rec && rec.kind==="class"){
+            if(!confirm("Remove the parent classification from this type?"))return;
+            rec.parent="";PAYLOAD.ancestors[rec.id]=[rec.id];
+          } else if(rec && rec.initialLinkType==="instance" && !state.edges.some(x=>x.id===id)){
+            if(!confirm("Remove this node's rdf:type classification? It will remain an unclassified individual."))return;
+            rec.classUri=null;nodes.update({id:rec.id,classUri:null});
+          }
+          if(rec){rec.instanceEdgeId=null;rec.initialLinkType="none";}
           edges.remove(id);
           state.edges=state.edges.filter(x=>x.id!==id);
+          state.edgeEdits=state.edgeEdits.filter(x=>x.id!==id);
           save();
           status("Session-created relation deleted.");
           return;
@@ -3950,6 +4034,8 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
           });
         }
 
+        state.edgeEdits=state.edgeEdits.filter(x=>x.id!==id);
+        if(e.relationType==="instance" && PAYLOAD.individualClasses[e.to]===e.from)delete PAYLOAD.individualClasses[e.to];
         edges.remove(id);
         save();
         status("Original connection removed from the working graph.");
@@ -3986,7 +4072,17 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     p.nodes.forEach(id=>{const n=nodes.get(id);if(!n?.isNew)return;const pos=network.getPositions([id])[id],s=state.nodes.find(x=>x.id===id);if(s){s.x=pos.x;s.y=pos.y;}}); save();
   });
 
-  function nodeTTL(n){let ttl=`${iri(n.id)} ${iri(RDF_TYPE)} ${iri(OWL_NAMED_INDIVIDUAL)} , ${iri(n.classUri)} ;\n  ${iri(RDFS_LABEL)} \"${esc(n.label)}\"@en`; if(n.comment)ttl+=` ;\n  <http://www.w3.org/2000/01/rdf-schema#comment> \"${esc(n.comment)}\"@en`; (n.fields||[]).forEach(f=>ttl+=` ;\n  ${iri(f.uri)} ${lit(f.value,f.datatype)}`); return ttl+" .\n\n";}
+  const VIS="urn:ontology-explorer:visual:";
+  function visualParts(n){return ["shape","color","size"].filter(k=>n[k]!==undefined).map(k=>`${iri(VIS+k)} ${lit(n[k])}`);}
+  function nodeTTL(n){
+    const types=n.kind==="class"?["http://www.w3.org/2002/07/owl#Class"]:[OWL_NAMED_INDIVIDUAL,...(n.classUri?[n.classUri]:[])];
+    const parts=[`${iri(RDF_TYPE)} ${types.map(iri).join(", ")}`,`${iri(RDFS_LABEL)} "${esc(n.label)}"@en`,...visualParts(n)];
+    if(n.kind!=="class" && n.initialLinkType==="none" && n.classUri)parts.push(`${iri(VIS+"hideTypeLink")} ${lit(n.classUri)}`);
+    if(n.kind==="class"&&n.parent)parts.push(`${iri(RDFS_SUBCLASS)} ${iri(n.parent)}`);
+    if(n.comment)parts.push(`<http://www.w3.org/2000/01/rdf-schema#comment> "${esc(n.comment)}"@en`);
+    (n.fields||[]).forEach(f=>parts.push(`${iri(f.uri)} ${lit(f.value,f.datatype)}`));
+    return `${iri(n.id)} ${parts.join(" ;\n  ")} .\n\n`;
+  }
   function edgeTTL(e){
     let ttl="";
     const kind=e.edgeKind || (isClass(e.source)&&isClass(e.target)?"schema":"assertion");
@@ -4034,7 +4130,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
   }
 
   function editedNodeTTL(n){
-    let parts=[];
+    let parts=visualParts(n);
     if(n.label)parts.push(`${iri(RDFS_LABEL)} "${esc(n.label)}"@en`);
     if(n.comment)parts.push(`<http://www.w3.org/2000/01/rdf-schema#comment> "${esc(n.comment)}"@en`);
     (n.attributes||[]).forEach(a=>parts.push(`${iri(a.predicate)} ${lit(a.value,a.datatype)}`));
@@ -4046,7 +4142,8 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     return `${iri(e.propertyUri)} ${iri(RDFS_LABEL)} "${esc(e.label)}"@en .\n\n`;
   }
   function additionsTTL(){
-    let ttl="# --- V9.1 additions and edits ---\n\n";
+    let ttl="# --- V9.3 additions and edits ---\n\n";
+    ["shape","color","size","hideTypeLink"].forEach(k=>ttl+=`${iri(VIS+k)} ${iri(RDF_TYPE)} <http://www.w3.org/2002/07/owl#AnnotationProperty> .\n`);
     state.nodes.forEach(n=>ttl+=nodeTTL(n));
     state.edges.forEach(e=>ttl+=edgeTTL(e));
     (state.nodeEdits||[]).forEach(n=>ttl+=editedNodeTTL(n));
@@ -4055,7 +4152,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
   }
 
   function sessionTTL(){
-    return "# V9.1 interactive graph editor session modifications\n"
+    return "# V9.3 interactive graph editor session modifications\n"
       + "# The uploaded source ontology was not modified.\n\n"
       + deletionManifestTTL()
       + additionsTTL();
@@ -4074,7 +4171,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
       .map(t=>t.line)
       .join("\n");
 
-    return "# Ontology Explorer V9.1 — complete merged ontology\n"
+    return "# Ontology Explorer V9.3 — complete merged ontology\n"
       + "# Uploaded source kept unchanged; deletions and additions are applied here.\n\n"
       + remaining
       + "\n\n"
@@ -4100,9 +4197,11 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     state.nodeEdits=state.nodeEdits||[];
     state.edgeEdits=state.edgeEdits||[];
 
-    state.nodes.forEach(n=>{
-      const c=cls(n.classUri);
-      if(!c||nodes.get(n.id))return;
+    state.nodes.filter(n=>n.kind==="class").forEach(registerType);
+    refreshTypes();renderFields();
+    state.nodes.filter(n=>n.kind!=="class").forEach(n=>{
+      const c=cls(n.classUri)||{label:"Unclassified individual",shape:"dot",color:"#7C8DB5",size:27};
+      if(nodes.get(n.id))return;
 
       const restoredTitle=n.comment ? `${n.label}\n\nUser-added instance of ${c.label}\n\nComment / definition:\n${n.comment}` : `${n.label}\n\nUser-added instance of ${c.label}`;
       nodes.add({
@@ -4131,13 +4230,16 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     });
 
     state.deletedEdges.forEach(e=>{
-      if(edges.get(e.id))edges.remove(e.id);
+      const existing=edges.get(e.id);
+      if(existing?.relationType==="instance" && PAYLOAD.individualClasses[existing.to]===existing.from)delete PAYLOAD.individualClasses[existing.to];
+      if(existing)edges.remove(e.id);
     });
 
     state.deletedNodes.forEach(n=>{
       edges.get({filter:e=>e.from===n.id||e.to===n.id}).forEach(e=>edges.remove(e.id));
       if(nodes.get(n.id))nodes.remove(n.id);
     });
+    refreshTypes();renderFields();
     state.nodeEdits.forEach(e=>{if(nodes.get(e.id))nodes.update({id:e.id,label:e.label,shape:e.shape,color:e.color,size:e.size});});
     state.edgeEdits.forEach(e=>{if(edges.get(e.id))edges.update({id:e.id,label:e.label,color:e.color,width:e.width,dashes:e.dashes});});
   }
@@ -4173,7 +4275,7 @@ def render_explorer(
 ) -> None:
     """Render the main ontology explorer."""
 
-    st.title("Ontology Explorer V9.1 — Cloud")
+    st.title("Ontology Explorer V9.3 — Cloud")
     st.caption(
         "Upload and explore your own OWL/RDF ontology in Turtle format. "
         "No ontology is bundled or opened by default."
@@ -4466,7 +4568,7 @@ def main() -> None:
     )
 
     if uploaded_file is None:
-        st.title("Ontology Explorer V9.1 — Cloud")
+        st.title("Ontology Explorer V9.3 — Cloud")
         st.subheader("Blank project")
         st.write(
             "Upload a Turtle (.ttl) ontology from your computer to start. "
@@ -4511,6 +4613,9 @@ def main() -> None:
             merged_without_proposal,
             proposal_graph,
         )
+        for subject in set(merged_graph.subjects(RDFS.label, None)):
+            labels = sorted((v for v in merged_graph.objects(subject, RDFS.label) if isinstance(v, Literal)), key=lambda v: (v.language != "en", str(v)))
+            if labels: LABEL_OVERRIDES.setdefault(str(subject), str(labels[0]))
     except Exception as exc:
         st.error(
             "The uploaded file could not be parsed as a Turtle ontology."
