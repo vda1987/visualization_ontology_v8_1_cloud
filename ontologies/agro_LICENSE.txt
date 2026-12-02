@@ -1,0 +1,5 @@
+Agronomy Ontology (AgrO)
+Source: http://purl.obolibrary.org/obo/agro/releases/2022-11-02/agro.owl
+License declared in source: http://creativecommons.org/licenses/by/4.0/
+Attribution: The Agronomy Ontology by CGIAR.
+Changes: extracted labels, definitions, synonyms and direct named parents; filtered to active native classes.

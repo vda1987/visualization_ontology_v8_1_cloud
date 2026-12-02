@@ -1,0 +1,4 @@
+The Environment Ontology (ENVO)
+Source: http://purl.obolibrary.org/obo/envo/releases/2026-10-23/envo.owl
+License declared in source: https://creativecommons.org/publicdomain/zero/1.0/
+Changes: extracted labels, definitions, synonyms and direct named parents; filtered to active native classes.

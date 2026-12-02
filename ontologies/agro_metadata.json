@@ -1,0 +1,12 @@
+{
+  "name": "AgrO",
+  "title": "Agronomy Ontology",
+  "version": "2022-11-02",
+  "versionIRI": "http://purl.obolibrary.org/obo/agro/releases/2022-11-02/agro.owl",
+  "source": "http://purl.obolibrary.org/obo/agro-edit.owl",
+  "license": "http://creativecommons.org/licenses/by/4.0/",
+  "count": 864,
+  "sourceFile": "agro.owl",
+  "sourceSHA256": "d861a6fbf09e01fffcf4312dee29f20a15a1a4a65b2a7012e50c02f65a495b55",
+  "notes": "Derived from supplied OWL file; named non-deprecated native classes with labels; direct asserted named superclass links only; no imports fetched."
+}

@@ -1,0 +1,12 @@
+{
+  "name": "ENVO",
+  "title": "The Environment Ontology",
+  "version": "2026-10-23",
+  "versionIRI": "http://purl.obolibrary.org/obo/envo/releases/2026-10-23/envo.owl",
+  "source": "http://purl.obolibrary.org/obo/envo.owl",
+  "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "count": 4007,
+  "sourceFile": "envo.owl",
+  "sourceSHA256": "cc070bc1ceca4bf7b6f745c1f0c09398536f46603ff0db53d22f7454fb182f88",
+  "notes": "Derived from supplied OWL file; named non-deprecated native classes with labels; direct asserted named superclass links only; no imports fetched."
+}
