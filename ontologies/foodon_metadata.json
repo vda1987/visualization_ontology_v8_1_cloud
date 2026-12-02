@@ -1,0 +1,11 @@
+{
+  "name": "FoodOn",
+  "version": "2025-12-30",
+  "versionIRI": "http://purl.obolibrary.org/obo/foodon/releases/2025-12-30/foodon.owl",
+  "source": "http://purl.obolibrary.org/obo/foodon.owl",
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "count": 28372,
+  "sourceArchive": "foodon-2025-02-01.zip",
+  "sourceSHA256": "63ee24bc1472b3234725bd15f91bf4f41ed88f46fd02ace3bd1c94d2aac871f5",
+  "notes": "Index derived from foodon.owl; named non-deprecated FOODON classes with labels; direct named superclass links only."
+}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -23,7 +24,7 @@ from rdflib import BNode, Literal, Namespace, OWL, RDF, RDFS, URIRef, XSD
 # ============================================================
 
 st.set_page_config(
-    page_title="Ontology Explorer V9.3 — Cloud",
+    page_title="Ontology Explorer V9.4 — Cloud",
     page_icon="🧩",
     layout="wide",
 )
@@ -207,6 +208,58 @@ RUNTIME_ARGS = parse_runtime_args()
 
 LABEL_OVERRIDES: dict[str, str] = {}
 VIS = Namespace("urn:ontology-explorer:visual:")
+REF = Namespace("urn:ontology-explorer:reference:")
+
+@st.cache_data(show_spinner=False)
+def load_glossary_file(path: str, modified_ns: int) -> dict:
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data.get("metadata"), dict) or not isinstance(data.get("terms"), list):
+        raise ValueError("Invalid glossary format")
+    return data
+
+
+def load_glossaries() -> list[dict]:
+    directory = Path(__file__).resolve().parent / "ontologies"
+    result = []
+    for path in sorted(directory.glob("*_index.json.gz")):
+        try:
+            result.append(load_glossary_file(str(path), path.stat().st_mtime_ns))
+        except (OSError, ValueError, TypeError) as exc:
+            st.warning(f"Glossary {path.name} could not be loaded: {exc}")
+    return result
+
+
+def reference_records(graph, subject, triple_ids=None):
+    """Only manage the app's own annotations, never alter external OWL semantics."""
+    result = []
+    for target in sorted(set(graph.objects(subject, REF["term"])), key=str):
+        if not isinstance(target, URIRef):
+            continue
+        triple = (subject, REF["term"], target)
+        managed = [triple]
+        versions = set()
+        for axiom in graph.subjects(OWL.annotatedSource, subject):
+            if ((axiom, RDF.type, OWL.Axiom) not in graph or
+                (axiom, OWL.annotatedProperty, REF["term"]) not in graph or
+                (axiom, OWL.annotatedTarget, target) not in graph):
+                continue
+            source_versions = list(graph.objects(axiom, REF.sourceVersion))
+            if not source_versions:
+                continue
+            versions.update(map(str, source_versions))
+            # Preserve unrelated annotations on an axiom when not removing it.
+            managed.extend(graph.triples((axiom, None, None)))
+        result.append({"uri": str(target), "versions": sorted(versions),
+                       "tripleIds": [triple_ids[t] for t in managed if triple_ids is not None and t in triple_ids]})
+    return result
+
+
+def reference_tooltip(graph, subject):
+    refs = reference_records(graph, subject)
+    return (["", "External ontology references:"] + ["• " + r["uri"] for r in refs]) if refs else []
+
+
 VIS_SHAPES = {"dot", "box", "ellipse", "diamond", "hexagon", "star", "triangle", "square"}
 
 def saved_style(graph, uri):
@@ -1022,6 +1075,7 @@ def build_class_tooltip(
         for value in values:
             lines.append(f"• {english_label(value)}")
 
+    lines.extend(reference_tooltip(graph, class_uri))
     if detailed:
         lines.extend(["", "OWL URI:", str(class_uri)])
 
@@ -1322,7 +1376,7 @@ def describe_individual(
     object_pairs = []
 
     for predicate, obj in rdf_graph.predicate_objects(individual):
-        if predicate == RDF.type or str(predicate).startswith(str(VIS)):
+        if predicate == RDF.type or str(predicate).startswith((str(VIS), str(REF))):
             continue
 
         if isinstance(obj, Literal):
@@ -1352,6 +1406,7 @@ def describe_individual(
                 f"• {english_label(predicate)} → {english_label(target)}"
             )
 
+    lines.extend(reference_tooltip(rdf_graph, individual))
     if detailed_mode:
         lines.extend(["", "URI:", str(individual)])
 
@@ -1428,7 +1483,7 @@ def add_named_individuals_to_graph(
             )
 
         for predicate, obj in rdf_graph.predicate_objects(individual):
-            if predicate == RDF.type or str(predicate).startswith(str(VIS)):
+            if predicate == RDF.type or str(predicate).startswith((str(VIS), str(REF))):
                 continue
 
             if isinstance(obj, URIRef):
@@ -3001,7 +3056,7 @@ def render_direct_graph_editor(
 ) -> None:
     """Render a mouse-driven graph editor without modifying the source TTL."""
 
-    st.title("Ontology Interactive Graph Editor — V9.3")
+    st.title("Ontology Interactive Graph Editor — V9.4")
     st.caption(
         "Add typed instances directly on the ontology graph, connect them with existing "
         "or prototype relations, and export both a modifications-only TTL and a complete "
@@ -3132,6 +3187,9 @@ def render_direct_graph_editor(
         if node_id_value.startswith(("http://", "https://", "urn:"))
     }
 
+    glossary_data = load_glossaries()
+    if not glossary_data:
+        st.info("External glossary unavailable. Place a *_index.json.gz file in the ontologies folder. Existing references remain editable and exportable.")
     # V9 direct-edit metadata for any URI node already present in the TTL.
     node_edit_info = {}
     for node_id_value in editor_graph.nodes():
@@ -3167,6 +3225,7 @@ def render_direct_graph_editor(
             "comments": comment_records,
             "attributes": attribute_records,
             "visual": visual_records,
+            "references": reference_records(merged_graph, uri, triple_id_by_value),
         }
 
     literal_property_payload = []
@@ -3329,8 +3388,9 @@ def render_direct_graph_editor(
         "nodeDeletionMap": node_deletion_map,
         "nodeEditInfo": node_edit_info,
         "literalProperties": literal_property_payload,
+        "glossaries": glossary_data,
     }
-    payload_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
     # Build the editor on top of the same PyVis HTML used by the explorer.
     # This guarantees that the original ontology graph is preloaded before
@@ -3494,6 +3554,17 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
       </div>
       <label>Size</label><input id="v9-node-size" type="range" min="10" max="60" step="1" value="28" />
       <button id="v9-save-node" class="primary" style="width:100%;margin-top:10px">Apply node changes</button>
+      <div class="v71-section" id="v94-reference-section">
+        <div class="v71-title" style="font-size:14px">External ontology references</div>
+        <div class="v71-muted">Link terminology without importing external classes or asserting equivalence. Add and Remove save immediately to the working copy. Export the merged TTL to keep your changes.</div>
+        <label>Reference ontology</label><select id="v94-glossary"></select>
+        <div id="v94-glossary-version" class="v71-muted"></div>
+        <label>Search by name, synonym or ID</label><input id="v94-query" placeholder="apple or FOODON:03301710" autocomplete="off" />
+        <label>Matching terms</label><select id="v94-results" size="5"></select>
+        <div id="v94-preview" class="v71-box" style="margin-top:8px;white-space:pre-wrap"></div>
+        <button id="v94-add-reference" style="width:100%;margin-top:8px">Add reference to selected node</button>
+        <label>Linked references</label><div id="v94-linked"></div>
+      </div>
     </div>
     <div id="v9-edge-editor" style="display:none">
       <label>Relation label</label><input id="v9-edge-label" />
@@ -3567,7 +3638,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
   // engine never declares perfect stabilization.
   window.setTimeout(v92FreezeEditorGraph, 5000);
 
-  const storageKey = "ontology-v93-editor::" + PAYLOAD.sourceName + "::" + PAYLOAD.sourceDigest;
+  const storageKey = "ontology-v94-editor::" + PAYLOAD.sourceName + "::" + PAYLOAD.sourceDigest;
   let state = {nodes: [], edges: [], deletedNodes: [], deletedEdges: [], nodeEdits: [], edgeEdits: []};
   let mode = "select";
   let addArmed = false;
@@ -3582,8 +3653,8 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
   function iri(v) { return `<${v}>`; }
   function lit(v,d) { const t=esc(v); return (!d || d===XSD+"string") ? `"${t}"` : `"${t}"^^<${d}>`; }
   function status(t) { document.getElementById("v71-status").textContent=t; }
-  function count() { document.getElementById("v71-change-count").textContent=state.nodes.length+state.edges.length+(state.deletedNodes||[]).length+(state.deletedEdges||[]).length+(state.nodeEdits||[]).length+(state.edgeEdits||[]).length; }
-  function save() { localStorage.setItem(storageKey, JSON.stringify(state)); count(); }
+  function count() { document.getElementById("v71-change-count").textContent=(state.referenceEdits||[]).length+state.nodes.length+state.edges.length+(state.deletedNodes||[]).length+(state.deletedEdges||[]).length+(state.nodeEdits||[]).length+(state.edgeEdits||[]).length; }
+  function save() { try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch(error) { console.warn(error); alert("Browser session storage is unavailable or full. Export the merged TTL before leaving this page."); } count(); }
   function cls(uri) { return classMap.get(uri) || null; }
   function ancestry(uri) { return PAYLOAD.ancestors[uri] || (uri ? [uri] : []); }
   function nodeMeta(id) { return nodes.get(id) || baseMeta.get(id) || null; }
@@ -3645,6 +3716,134 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
       lang:''
     })).filter(a=>a.predicate&&a.value!==undefined);
   }
+  const REF_TERM="urn:ontology-explorer:reference:term";
+  const REF_VERSION="urn:ontology-explorer:reference:sourceVersion";
+  const OWL_NS="http://www.w3.org/2002/07/owl#";
+  const refGlossaries=PAYLOAD.glossaries||[];
+  const refByUri=new Map();
+  const refGlossaryByUri=new Map();
+  refGlossaries.forEach((g,i)=>(g.terms||[]).forEach(t=>{if(!refByUri.has(t.uri)){refByUri.set(t.uri,t);refGlossaryByUri.set(t.uri,i);}}));
+  function refControl(id){return document.getElementById('v94-'+id);}
+  function activeReferenceNode(){return selectedNodeId && nodes.get(selectedNodeId) && ['class','individual'].includes(nodes.get(selectedNodeId).nodeType);}
+  function currentReferences(id){
+    const edit=(state.referenceEdits||[]).find(e=>e.id===id);
+    return edit ? edit.references : (originalNodeInfo(id).references||[]).map(r=>({uri:r.uri,versions:r.versions||[]}));
+  }
+  function writeReferences(id,references){
+    state.referenceEdits=state.referenceEdits||[];
+    upsert(state.referenceEdits,{id,references});
+    save();renderLinkedReferences();
+  }
+  function renderLinkedReferences(){
+    const box=refControl('linked'); box.replaceChildren();
+    const active=activeReferenceNode(); refControl('reference-section').style.display=active?'block':'none';
+    if(!active)return;
+    const id=selectedNodeId;
+    const refs=currentReferences(id);
+    if(!refs.length){box.textContent='No external references yet.';return;}
+    refs.forEach(r=>{
+      const term=refByUri.get(r.uri); const row=document.createElement('div');row.className='v71-field';
+      const name=document.createElement('div');name.style.fontWeight='bold';name.textContent=term?`${term.label} (${term.id})`:r.uri;row.appendChild(name);
+      const uri=document.createElement('div');uri.className='v71-muted';uri.style.overflowWrap='anywhere';uri.textContent=r.uri;row.appendChild(uri);
+      if(r.versions?.length){const ver=document.createElement('div');ver.className='v71-muted';ver.style.overflowWrap='anywhere';ver.textContent='Source version: '+r.versions.join(', ');row.appendChild(ver);}
+      if(/^https?:\/\//i.test(r.uri)){const link=document.createElement('a');link.href=r.uri;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open original term';row.appendChild(link);}
+      if(term){const inspect=document.createElement('button');inspect.textContent='Inspect term in glossary';inspect.style.display='block';inspect.style.marginTop='6px';inspect.onclick=()=>inspectReferenceUri(r.uri);row.appendChild(inspect);}
+      const remove=document.createElement('button');remove.textContent='Remove reference';remove.style.display='block';remove.style.marginTop='6px';remove.onclick=()=>{
+        if(selectedNodeId!==id||!nodes.get(id))return;
+        writeReferences(id,currentReferences(id).filter(x=>x.uri!==r.uri));status('External reference removed. Export merged TTL to keep the change.');
+      };row.appendChild(remove);box.appendChild(row);
+    });
+  }
+  function normalizeReferenceQuery(s){return String(s||'').normalize('NFKC').toLowerCase().trim();}
+  function searchReferenceTerms(terms,query){
+    const q=normalizeReferenceQuery(query);if(!q)return [];
+    const normalizedId=q.replace(/_/g,':'); const words=q.split(/\s+/).filter(Boolean);
+    const hits=[];
+    for(const t of terms){
+      const id=normalizeReferenceQuery(t.id);const label=normalizeReferenceQuery(t.label);const syn=(t.synonyms||[]).map(normalizeReferenceQuery);
+      let rank=99;
+      if(id===normalizedId||normalizeReferenceQuery(t.uri)===q)rank=0;
+      else if(label===q)rank=1;
+      else if(syn.includes(q))rank=2;
+      else if(label.startsWith(q))rank=3;
+      else if(label.includes(q))rank=4;
+      else if(syn.some(v=>v.includes(q)))rank=5;
+      else if(id.includes(normalizedId))rank=6;
+      else if(words.every(w=>label.includes(w)||syn.some(v=>v.includes(w))))rank=7;
+      if(rank<99)hits.push({t,rank});
+    }
+    hits.sort((a,b)=>a.rank-b.rank||a.t.label.localeCompare(b.t.label)||a.t.id.localeCompare(b.t.id));
+    return hits;
+  }
+  let referenceResults=[];
+  function selectedReference(){return referenceResults[Number(refControl('results').value)];}
+  function activeGlossary(){return refGlossaries[Number(refControl('glossary').value)];}
+  function inspectReferenceUri(uri){
+    if(!refGlossaryByUri.has(uri))return;
+    refControl('glossary').value=String(refGlossaryByUri.get(uri));
+    refControl('query').value=uri;
+    refreshGlossaryVersion();refreshReferenceSearch();
+  }
+  function refreshGlossaryVersion(){
+    const g=activeGlossary();refControl('glossary-version').textContent=g?`${g.metadata.version||'Version unknown'} • ${g.terms.length.toLocaleString()} terms`:'No local glossary available';
+  }
+  function renderReferencePreview(){
+    const box=refControl('preview');box.replaceChildren();const t=selectedReference();
+    refControl('add-reference').disabled=!t;
+    if(!t){box.textContent=refGlossaries.length?'Search to find a reference.':'No glossary installed. Existing references can still be removed.';return;}
+    const title=document.createElement('strong');title.textContent=`${t.label} — ${t.id}`;box.appendChild(title);
+    const description=document.createElement('div');description.textContent='\nDefinition: '+(t.definition||'Not provided in this source.');box.appendChild(description);
+    if(t.synonyms?.length){const synonyms=document.createElement('div');synonyms.textContent='\nSynonyms: '+t.synonyms.join('; ');box.appendChild(synonyms);}
+    if(t.parents?.length){const parents=document.createElement('div');parents.textContent='\nDirect parent concepts:';box.appendChild(parents);
+      t.parents.forEach(p=>{if(refGlossaryByUri.has(p.uri)){const b=document.createElement('button');b.style.display='block';b.style.marginTop='4px';b.style.textAlign='left';b.textContent=p.label;b.title=p.uri;b.onclick=()=>inspectReferenceUri(p.uri);box.appendChild(b);}else{const line=document.createElement('div');line.textContent=p.label+' (not in local index)';box.appendChild(line);}});
+    }
+    if(/^https?:\/\//i.test(t.uri)){const link=document.createElement('a');link.href=t.uri;link.target='_blank';link.rel='noopener noreferrer';link.textContent='View original term';link.style.display='block';link.style.marginTop='8px';box.appendChild(link);}
+  }
+  function refreshReferenceSearch(){
+    const glossary=activeGlossary();const select=refControl('results');select.replaceChildren();
+    const hits=searchReferenceTerms(glossary?.terms||[],refControl('query').value);
+    referenceResults=hits.slice(0,60).map(h=>h.t);
+    referenceResults.forEach((t,i)=>{const option=document.createElement('option');option.value=String(i);option.textContent=`${t.label} — ${t.id}`;select.appendChild(option);});
+    select.selectedIndex=referenceResults.length?0:-1;
+    // Number('') is 0, but referenceResults is empty if nothing is selected.
+    renderReferencePreview();
+    if(hits.length>60){const note=document.createElement('div');note.className='v71-muted';note.textContent=`Showing 60 of ${hits.length} matches. Refine the query.`;refControl('preview').prepend(note);}
+    if(!hits.length&&refControl('query').value.trim()){refControl('preview').textContent='No matching indexed term.';}
+  }
+  function initReferenceGlossary(){
+    const selector=refControl('glossary');
+    refGlossaries.forEach((g,i)=>{const option=document.createElement('option');option.value=String(i);option.textContent=g.metadata.name||'External ontology';selector.appendChild(option);});
+    const change=()=>{refreshGlossaryVersion();refreshReferenceSearch();};
+    selector.onchange=change;refControl('query').oninput=refreshReferenceSearch;refControl('results').onchange=renderReferencePreview;
+    refControl('add-reference').onclick=()=>{
+      const id=selectedNodeId,t=selectedReference(),g=activeGlossary();
+      if(!activeReferenceNode()||!t||!g)return;
+      const refs=currentReferences(id);
+      if(refs.some(r=>r.uri===t.uri)){status('This reference is already linked.');return;}
+      // Restoring a removed original reference also restores its original version metadata.
+      const original=(originalNodeInfo(id).references||[]).find(r=>r.uri===t.uri);
+      const versions=original?original.versions||[]:[g.metadata.versionIRI||g.metadata.version].filter(Boolean);
+      writeReferences(id,[...refs,{uri:t.uri,versions}]);status('External reference added. Export merged TTL to keep the change.');
+    };
+    change();
+  }
+  function referenceAdditionsTTL(){
+    const edits=(state.referenceEdits||[]).filter(e=>nodes.get(e.id));
+    let ttl='';
+    for(const edit of edits){
+      const original=new Set((originalNodeInfo(edit.id).references||[]).map(r=>r.uri));
+      for(const r of edit.references){
+        if(original.has(r.uri))continue;
+        ttl+=`${iri(edit.id)} ${iri(REF_TERM)} ${iri(r.uri)} .\n`;
+        for(const v of (r.versions||[])){
+          ttl+=`[] ${iri(RDF_TYPE)} ${iri(OWL_NS+'Axiom')} ; ${iri(OWL_NS+'annotatedSource')} ${iri(edit.id)} ; ${iri(OWL_NS+'annotatedProperty')} ${iri(REF_TERM)} ; ${iri(OWL_NS+'annotatedTarget')} ${iri(r.uri)} ; ${iri(REF_VERSION)} ${lit(v)} .\n`;
+        }
+      }
+    }
+    if(!ttl)return '';
+    return `\n# External terminology references (annotations, not equivalence axioms)\n${iri(REF_TERM)} ${iri(RDF_TYPE)} ${iri(OWL_NS+'AnnotationProperty')} .\n${iri(REF_VERSION)} ${iri(RDF_TYPE)} ${iri(OWL_NS+'AnnotationProperty')} .\n`+ttl+'\n';
+  }
+
   function showNodeEditor(id){
     selectedNodeId=id; selectedEdgeId=null;
     document.getElementById('v9-edit-empty').style.display='none';
@@ -3659,6 +3858,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     document.getElementById('v9-node-shape').value=edit?.shape ?? n.shape ?? 'dot';
     document.getElementById('v9-node-color').value=hexColor(edit?.color ?? n.color,'#7C8DB5');
     document.getElementById('v9-node-size').value=Number(edit?.size ?? n.size ?? 28);
+    renderLinkedReferences();
   }
   function showEdgeEditor(id){
     selectedNodeId=null; selectedEdgeId=id;
@@ -3964,6 +4164,8 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
             classMap.delete(id);delete PAYLOAD.ancestors[id];refreshTypes();renderFields();
           }
           state.nodes=state.nodes.filter(x=>x.id!==id);
+          state.referenceEdits=(state.referenceEdits||[]).filter(x=>x.id!==id);
+          selectionInfo(null);
           state.edges=state.edges.filter(e=>e.source!==id&&e.target!==id);
           save();
           status("Session-created node deleted.");
@@ -3995,6 +4197,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
         edges.get({filter:e=>e.from===id||e.to===id}).forEach(e=>edges.remove(e.id));
         nodes.remove(id);
         state.nodeEdits=state.nodeEdits.filter(x=>x.id!==id);
+        state.referenceEdits=(state.referenceEdits||[]).filter(x=>x.id!==id);
         state.edges=state.edges.filter(x=>x.source!==id&&x.target!==id);
         refreshTypes();renderFields();
         save();
@@ -4109,6 +4312,12 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     (state.deletedEdges||[]).forEach(item=>(item.tripleIds||[]).forEach(id=>ids.add(id)));
     (state.nodeEdits||[]).forEach(item=>(item.deletedTripleIds||[]).forEach(id=>ids.add(id)));
     (state.edgeEdits||[]).forEach(item=>(item.propertyLabelTripleIds||[]).forEach(id=>ids.add(id)));
+    (state.referenceEdits||[]).forEach(edit=>{
+      const current=new Set(edit.references.map(r=>r.uri));
+      (originalNodeInfo(edit.id).references||[]).forEach(r=>{
+        if(!current.has(r.uri)) (r.tripleIds||[]).forEach(id=>ids.add(id));
+      });
+    });
     return ids;
   }
 
@@ -4142,17 +4351,18 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     return `${iri(e.propertyUri)} ${iri(RDFS_LABEL)} "${esc(e.label)}"@en .\n\n`;
   }
   function additionsTTL(){
-    let ttl="# --- V9.3 additions and edits ---\n\n";
+    let ttl="# --- V9.4 additions and edits ---\n\n";
     ["shape","color","size","hideTypeLink"].forEach(k=>ttl+=`${iri(VIS+k)} ${iri(RDF_TYPE)} <http://www.w3.org/2002/07/owl#AnnotationProperty> .\n`);
     state.nodes.forEach(n=>ttl+=nodeTTL(n));
     state.edges.forEach(e=>ttl+=edgeTTL(e));
     (state.nodeEdits||[]).forEach(n=>ttl+=editedNodeTTL(n));
     (state.edgeEdits||[]).forEach(e=>ttl+=editedEdgeTTL(e));
+    ttl+=referenceAdditionsTTL();
     return ttl;
   }
 
   function sessionTTL(){
-    return "# V9.3 interactive graph editor session modifications\n"
+    return "# V9.4 interactive graph editor session modifications\n"
       + "# The uploaded source ontology was not modified.\n\n"
       + deletionManifestTTL()
       + additionsTTL();
@@ -4171,7 +4381,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
       .map(t=>t.line)
       .join("\n");
 
-    return "# Ontology Explorer V9.3 — complete merged ontology\n"
+    return "# Ontology Explorer V9.4 — complete merged ontology\n"
       + "# Uploaded source kept unchanged; deletions and additions are applied here.\n\n"
       + remaining
       + "\n\n"
@@ -4196,6 +4406,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     state.deletedEdges=state.deletedEdges||[];
     state.nodeEdits=state.nodeEdits||[];
     state.edgeEdits=state.edgeEdits||[];
+    state.referenceEdits=state.referenceEdits||[];
 
     state.nodes.filter(n=>n.kind==="class").forEach(registerType);
     refreshTypes();renderFields();
@@ -4244,7 +4455,7 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     state.edgeEdits.forEach(e=>{if(edges.get(e.id))edges.update({id:e.id,label:e.label,color:e.color,width:e.width,dashes:e.dashes});});
   }
 
-  restore(); count(); refreshRelations();
+  restore(); initReferenceGlossary(); count(); refreshRelations();
   setTimeout(()=>{network.fit({animation:false});network.redraw();},350);
 })();
 </script>
@@ -4256,8 +4467,9 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !impo
     components.html(editor_html, height=950, scrolling=False)
     st.caption(
         "The editor starts from the same preloaded ontology graph as the explorer. "
-        "The modifications TTL contains only the extension layer and V9 additions; "
-        "the merged TTL contains the untouched source ontology plus those additions."
+        "The modifications TTL includes additions and a deletion manifest; "
+        "the merged TTL applies edits, deletions and external reference annotations. "
+        "The uploaded source file remains unchanged."
     )
 
 
@@ -4275,7 +4487,7 @@ def render_explorer(
 ) -> None:
     """Render the main ontology explorer."""
 
-    st.title("Ontology Explorer V9.3 — Cloud")
+    st.title("Ontology Explorer V9.4 — Cloud")
     st.caption(
         "Upload and explore your own OWL/RDF ontology in Turtle format. "
         "No ontology is bundled or opened by default."
@@ -4568,7 +4780,7 @@ def main() -> None:
     )
 
     if uploaded_file is None:
-        st.title("Ontology Explorer V9.3 — Cloud")
+        st.title("Ontology Explorer V9.4 — Cloud")
         st.subheader("Blank project")
         st.write(
             "Upload a Turtle (.ttl) ontology from your computer to start. "
